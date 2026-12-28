@@ -24,9 +24,11 @@ The Proxmox Corekit plugin provides the required device mounts and secret
 files. For local build validation, run `docker build --platform linux/amd64 docker`.
 The build checks Alloy configuration without accessing OpenObserve. Only the
 production workflow publishes to GHCR, using the workflow's built-in
-`GITHUB_TOKEN` for registry authentication. It publishes `sha-<full-commit>`
-first. After host rollout, manually dispatch the production workflow with
-`promote_latest` to update `latest` to that published artifact.
+`GITHUB_TOKEN` for registry authentication. It keeps a commit tag for
+traceability. When ready for cutover, dispatch the workflow on `prod` with
+`promote_latest` enabled. It selects the current production build
+automatically. Corekit pulls `latest` during install and records the verified
+local image automatically.
 
 On the Proxmox host, use Alloy's loopback `http://127.0.0.1:12345/-/ready` and
 `/metrics` endpoints for local diagnostics. Check sample delivery in OpenObserve

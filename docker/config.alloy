@@ -1,0 +1,72 @@
+prometheus.exporter.unix "dell_metrics" {
+  set_collectors = ["textfile"]
+
+  textfile {
+    directory = "/opt/dell-exporter"
+  }
+}
+
+prometheus.scrape "dell_exporter" {
+  scrape_interval = "60s"
+  targets         = prometheus.exporter.unix.dell_metrics.targets
+  job_name        = "dell_exporter"
+  forward_to      = [prometheus.relabel.hardware.receiver]
+}
+
+prometheus.scrape "ipmi_exporter" {
+  job_name        = "ipmi_exporter"
+  scrape_interval = "60s"
+  targets         = [{ "__address__" = "127.0.0.1:9290" }]
+  forward_to      = [prometheus.relabel.hardware.receiver]
+}
+
+prometheus.relabel "hardware" {
+  forward_to = [prometheus.remote_write.openobserve.receiver]
+
+  rule {
+    target_label = "instance"
+    replacement  = sys.env("PROXMOX_METRICS_INSTANCE")
+  }
+}
+
+otelcol.receiver.otlp "proxmox" {
+  grpc {
+    endpoint = "0.0.0.0:" + sys.env("OTLP_GRPC_PORT")
+  }
+
+  http {
+    endpoint = "0.0.0.0:" + sys.env("OTLP_HTTP_PORT")
+  }
+
+  output {
+    metrics = [otelcol.processor.batch.proxmox.input]
+  }
+}
+
+otelcol.processor.batch "proxmox" {
+  output {
+    metrics = [otelcol.exporter.prometheus.proxmox.input]
+  }
+}
+
+otelcol.exporter.prometheus "proxmox" {
+  forward_to = [prometheus.remote_write.openobserve.receiver]
+}
+
+prometheus.remote_write "openobserve" {
+  external_labels = { "proxmox_host" = sys.env("PROXMOX_METRICS_INSTANCE") }
+
+  endpoint {
+    url              = sys.env("OPENOBSERVE_REMOTE_WRITE_URL")
+    follow_redirects = false
+
+    basic_auth {
+      username      = sys.env("OPENOBSERVE_USERNAME")
+      password_file = sys.env("OPENOBSERVE_TOKEN_FILE")
+    }
+
+    tls_config {
+      ca_file = sys.env("OPENOBSERVE_CA_FILE")
+    }
+  }
+}

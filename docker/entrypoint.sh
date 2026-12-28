@@ -2,7 +2,7 @@
 set -euo pipefail
 
 OMREPORT="/opt/dell/srvadmin/bin/omreport"
-LOG_DIR="${LOG_DIR:-/var/log/dell-hardware-exporter}"
+export LOG_DIR="${LOG_DIR:-/var/log/dell-hardware-exporter}"
 LOGROTATE_INTERVAL_SECONDS="${LOGROTATE_INTERVAL_SECONDS:-3600}"
 LOGROTATE_STATE="${LOGROTATE_STATE:-/var/lib/logrotate/dell-hardware-exporter.status}"
 
@@ -34,8 +34,13 @@ fi
 : "${OPENOBSERVE_USERNAME:?Set the OpenObserve ingestion username}"
 : "${PROXMOX_METRICS_INSTANCE:?Set a stable Proxmox host identity}"
 export OPENOBSERVE_TOKEN_FILE="${OPENOBSERVE_TOKEN_FILE:-/run/omsa-secrets/openobserve-token}"
+export OPENOBSERVE_OTLP_ENDPOINT="${OPENOBSERVE_REMOTE_WRITE_URL%/prometheus/api/v1/write}"
 export OTLP_GRPC_PORT="${OTLP_GRPC_PORT:-4317}"
 export OTLP_HTTP_PORT="${OTLP_HTTP_PORT:-4318}"
+export HOST_SYSLOG_BIND="${HOST_SYSLOG_BIND:-127.0.0.1}"
+export HOST_SYSLOG_PORT="${HOST_SYSLOG_PORT:-5515}"
+export IDRAC_SYSLOG_PORT="${IDRAC_SYSLOG_PORT:-${SYSLOG_PORT:-5514}}"
+export IDRAC_SYSLOG_FORMAT="${IDRAC_SYSLOG_FORMAT:-rfc5424}"
 if [[ ! -r "$OPENOBSERVE_TOKEN_FILE" || ! -s "$OPENOBSERVE_TOKEN_FILE" ]]; then
   echo "Mount a readable, nonempty OpenObserve token file" >&2
   exit 1
@@ -44,6 +49,13 @@ if [[ -n "${OPENOBSERVE_CA_FILE:-}" && ! -r "$OPENOBSERVE_CA_FILE" ]]; then
   echo "Cannot read the configured OpenObserve CA file" >&2
   exit 1
 fi
+# Keep the derived OTLP header in memory-backed storage.
+OPENOBSERVE_OTLP_AUTH_FILE="$(mktemp /dev/shm/openobserve-auth.XXXXXX)"
+{
+  printf 'Basic '
+  printf '%s:%s' "$OPENOBSERVE_USERNAME" "$(<"$OPENOBSERVE_TOKEN_FILE")" | base64 -w0
+} > "$OPENOBSERVE_OTLP_AUTH_FILE"
+export OPENOBSERVE_OTLP_AUTH_FILE
 
 if [[ ! -x "$OMREPORT" ]]; then
   echo "omreport missing; OMSA installation failed" >&2
@@ -126,72 +138,6 @@ echo "Starting metrics collector loop..."
   done
 ) >>"${LOG_DIR}/collector.log" 2>&1 &
 
-# Optional: Fluent Bit syslog receiver -> GCP Cloud Logging
-ENABLE_SYSLOG_FORWARDING="${ENABLE_SYSLOG_FORWARDING:-false}"
-SYSLOG_PORT="${SYSLOG_PORT:-5514}"
-SYSLOG_MODE="${SYSLOG_MODE:-udp}" # udp or tcp
-GCP_LOG_NAME="${GCP_LOG_NAME:-idrac-syslog}"
-GCP_RESOURCE="${GCP_RESOURCE:-global}"
-
-if [[ "$ENABLE_SYSLOG_FORWARDING" == "true" ]]; then
-  # Resolve Fluent Bit binary in multiple expected locations
-  FLUENT_BIT_BIN="${FLUENT_BIT_BIN:-}"
-  if [[ -z "$FLUENT_BIT_BIN" ]]; then
-    FLUENT_BIT_BIN="$(command -v fluent-bit || true)"
-  fi
-  if [[ -z "$FLUENT_BIT_BIN" && -x /opt/fluent-bit/bin/fluent-bit ]]; then
-    FLUENT_BIT_BIN="/opt/fluent-bit/bin/fluent-bit"
-  fi
-  if [[ -z "$FLUENT_BIT_BIN" && -x /fluent-bit/bin/fluent-bit ]]; then
-    FLUENT_BIT_BIN="/fluent-bit/bin/fluent-bit"
-  fi
-
-  if [[ -z "${GCP_PROJECT_ID:-}" ]]; then
-    echo "ENABLE_SYSLOG_FORWARDING=true but GCP_PROJECT_ID is not set" >&2
-    exit 1
-  fi
-  if [[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" || ! -f "${GOOGLE_APPLICATION_CREDENTIALS}" ]]; then
-    echo "GOOGLE_APPLICATION_CREDENTIALS must point to a readable service account JSON key" >&2
-    exit 1
-  fi
-  if [[ -z "$FLUENT_BIT_BIN" ]]; then
-    echo "Fluent Bit not found in image (PATH=$PATH or /fluent-bit/bin). Disabling syslog forwarding to keep service running; logs will NOT be forwarded." >&2
-    ls -l /opt/fluent-bit/bin /fluent-bit/bin 2>/dev/null || true
-    exit 1
-  fi
-
-  cat >/etc/fluent-bit/fluent-bit.conf <<EOF
-[SERVICE]
-    Flush        5
-    Daemon       off
-    Log_Level    info
-    Parsers_File /etc/fluent-bit/parsers.conf
-
-[INPUT]
-    Name   syslog
-    Listen 0.0.0.0
-    Port   ${SYSLOG_PORT}
-    Mode   ${SYSLOG_MODE}
-    Parser syslog-rfc5424
-    Tag    syslog
-
-[FILTER]
-    Name    modify
-    Match   syslog*
-    Add     log_source idrac
-
-[OUTPUT]
-    Name        stackdriver
-    Match       syslog*
-    resource    ${GCP_RESOURCE}
-    tag_prefix  ${GCP_LOG_NAME}
-    export_to_project_id  ${GCP_PROJECT_ID}
-    google_service_credentials ${GOOGLE_APPLICATION_CREDENTIALS}
-EOF
-
-  echo "Starting Fluent Bit syslog receiver on ${SYSLOG_MODE} port ${SYSLOG_PORT} -> GCP project ${GCP_PROJECT_ID}"
-  "$FLUENT_BIT_BIN" -c /etc/fluent-bit/fluent-bit.conf >>"${LOG_DIR}/fluent-bit.log" 2>&1 &
-fi
 
 exec /usr/bin/alloy run \
   --storage.path="${ALLOY_STORAGE_PATH:-/var/lib/alloy}" \

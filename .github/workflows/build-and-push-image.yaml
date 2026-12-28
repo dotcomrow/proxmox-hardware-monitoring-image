@@ -23,6 +23,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@ff7abcd0c3c05ccf6adc123a8cd1fd4fb30fb493
@@ -31,19 +32,8 @@ jobs:
           docker build --platform linux/amd64 \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --tag dell-hardware-exporter:build docker
-      - name: Save the validated image
-        if: github.ref == 'refs/heads/prod'
-        run: docker save --output /tmp/hardware-image.tar dell-hardware-exporter:build
-      - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/prod'
-        with:
-          name: hardware-image
-          path: /tmp/hardware-image.tar
-          retention-days: 1
-
   publish:
-    if: github.ref == 'refs/heads/prod'
-    needs: build
+    if: github.ref == 'refs/heads/prod' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -51,10 +41,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/dell-hardware-exporter
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: hardware-image
-          path: /tmp
+      - uses: actions/checkout@ff7abcd0c3c05ccf6adc123a8cd1fd4fb30fb493
       - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
         with:
           registry: ghcr.io
@@ -66,8 +53,9 @@ jobs:
           if docker manifest inspect "$IMAGE:sha-$GITHUB_SHA" >/dev/null 2>&1; then
             echo "Commit image already published."
           else
-            docker load --input /tmp/hardware-image.tar
-            docker tag dell-hardware-exporter:build "$IMAGE:sha-$GITHUB_SHA"
+            docker build --platform linux/amd64 \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$IMAGE:sha-$GITHUB_SHA" docker
             docker push "$IMAGE:sha-$GITHUB_SHA"
           fi
       - name: Promote the published artifact

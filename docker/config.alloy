@@ -40,6 +40,109 @@ otelcol.receiver.otlp "proxmox" {
 
   output {
     metrics = [otelcol.processor.batch.proxmox.input]
+    logs    = [otelcol.processor.transform.proxmox.input]
+    traces  = [otelcol.processor.transform.proxmox.input]
+  }
+}
+
+loki.source.syslog "proxmox" {
+  listener {
+    address       = sys.env("HOST_SYSLOG_BIND") + ":" + sys.env("HOST_SYSLOG_PORT")
+    protocol      = "udp"
+    syslog_format = "rfc5424"
+    labels        = { "log_source" = "proxmox_syslog" }
+  }
+
+  listener {
+    address       = "0.0.0.0:" + sys.env("IDRAC_SYSLOG_PORT")
+    protocol      = "udp"
+    syslog_format = sys.env("IDRAC_SYSLOG_FORMAT")
+    labels        = { "log_source" = "idrac_syslog" }
+  }
+
+  relabel_rules = loki.relabel.syslog.rules
+  forward_to    = [otelcol.receiver.loki.proxmox.receiver]
+}
+
+loki.relabel "syslog" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__syslog_message_hostname"]
+    target_label  = "syslog_hostname"
+  }
+
+  rule {
+    source_labels = ["__syslog_message_app_name"]
+    target_label  = "syslog_app"
+  }
+
+  rule {
+    source_labels = ["__syslog_message_severity"]
+    target_label  = "syslog_severity"
+  }
+}
+
+loki.source.file "exporter" {
+  targets = [{
+    "__path__"         = sys.env("LOG_DIR") + "/*.log",
+    "__path_exclude__" = sys.env("LOG_DIR") + "/{alloy,grafana-agent,otelcol,fluent-bit}.log",
+    "log_source"       = "hardware_exporter",
+  }]
+  tail_from_end = true
+  forward_to    = [otelcol.receiver.loki.proxmox.receiver]
+
+  file_match {
+    enabled = true
+  }
+}
+
+otelcol.receiver.loki "proxmox" {
+  output {
+    logs = [otelcol.processor.transform.proxmox.input]
+  }
+}
+
+otelcol.processor.transform "proxmox" {
+  statements {
+    log   = [string.format("set(resource.attributes[\"proxmox_host\"], %q)", sys.env("PROXMOX_METRICS_INSTANCE"))]
+    trace = [string.format("set(resource.attributes[\"proxmox_host\"], %q)", sys.env("PROXMOX_METRICS_INSTANCE"))]
+  }
+
+  output {
+    logs   = [otelcol.processor.batch.telemetry.input]
+    traces = [otelcol.processor.batch.telemetry.input]
+  }
+}
+
+otelcol.processor.batch "telemetry" {
+  output {
+    logs   = [otelcol.exporter.otlphttp.openobserve.input]
+    traces = [otelcol.exporter.otlphttp.openobserve.input]
+  }
+}
+
+local.file "openobserve_otlp_auth" {
+  filename  = sys.env("OPENOBSERVE_OTLP_AUTH_FILE")
+  is_secret = true
+}
+
+otelcol.auth.headers "openobserve" {
+  header {
+    key   = "Authorization"
+    value = local.file.openobserve_otlp_auth.content
+  }
+}
+
+otelcol.exporter.otlphttp "openobserve" {
+  client {
+    endpoint = sys.env("OPENOBSERVE_OTLP_ENDPOINT")
+    auth     = otelcol.auth.headers.openobserve.handler
+    headers  = { "stream-name" = "proxmox_telemetry" }
+
+    tls {
+      ca_file = sys.env("OPENOBSERVE_CA_FILE")
+    }
   }
 }
 

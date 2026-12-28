@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       promote_latest:
-        description: Promote this production image to latest after Proxmox rollout
+        description: Publish the current prod image as latest for Proxmox
         type: boolean
         default: false
 
@@ -58,11 +58,15 @@ jobs:
               --tag "$IMAGE:sha-$GITHUB_SHA" docker
             docker push "$IMAGE:sha-$GITHUB_SHA"
           fi
-      - name: Promote the published artifact
+      - name: Publish latest from prod
         if: github.event_name == 'workflow_dispatch' && inputs.promote_latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prod" --jq .object.sha)" = "$GITHUB_SHA"
+          prod_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prod" --jq .object.sha)"
+          if [[ "$prod_sha" != "$GITHUB_SHA" ]]; then
+            echo "A newer production commit is available. Skipping latest for this build."
+            exit 0
+          fi
           docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:sha-$GITHUB_SHA"

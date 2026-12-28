@@ -1,7 +1,8 @@
 ARG OMSA_IMAGE_PLATFORM=linux/amd64
 FROM --platform=${OMSA_IMAGE_PLATFORM} grafana/alloy:v1.23.0 AS alloy
 FROM --platform=${OMSA_IMAGE_PLATFORM} rockylinux:8
-LABEL systems.suncoast.metrics-backend="openobserve"
+LABEL systems.suncoast.metrics-backend="openobserve" \
+      systems.suncoast.telemetry-backend="openobserve"
 
 # OMSA binaries are only published for x86_64. Fail fast if someone tries to
 # build on another architecture (for example, Apple Silicon without --platform).
@@ -57,24 +58,6 @@ RUN set -eux; \
     install -m755 "/tmp/ipmi_exporter-${IPMI_EXPORTER_VERSION}.linux-amd64/ipmi_exporter" /usr/local/bin/ipmi_exporter; \
     rm -rf /tmp/ipmi_exporter* /var/cache/dnf
 
-# Install Fluent Bit (optional syslog -> GCP Cloud Logging forwarding)
-RUN set -eux; \
-    curl -fsSL https://packages.fluentbit.io/fluentbit.key -o /etc/pki/rpm-gpg/RPM-GPG-KEY-FluentBit; \
-    printf '%s\n' \
-      '[fluent-bit]' \
-      'name=Fluent Bit' \
-      'baseurl=https://packages.fluentbit.io/rockylinux/$releasever/' \
-      'enabled=1' \
-      'gpgcheck=1' \
-      'repo_gpgcheck=1' \
-      'gpgkey=https://packages.fluentbit.io/fluentbit.key' \
-      > /etc/yum.repos.d/fluent-bit.repo; \
-    dnf -y install fluent-bit; \
-    mkdir -p /fluent-bit/bin; \
-    ln -sf /opt/fluent-bit/bin/fluent-bit /fluent-bit/bin/fluent-bit; \
-    ln -sf /opt/fluent-bit/bin/fluent-bit /usr/local/bin/fluent-bit; \
-    /opt/fluent-bit/bin/fluent-bit --version
-ENV PATH="/opt/fluent-bit/bin:${PATH}"
 
 # SMART monitoring tools (best-effort SMART metrics)
 RUN set -eux; \
@@ -97,6 +80,6 @@ RUN set -eux; \
     /usr/bin/alloy validate /etc/alloy/config.alloy; \
     /usr/sbin/logrotate -d /etc/logrotate.d/dell-hardware-exporter >/dev/null 2>&1
 
-EXPOSE 12345/tcp 5514/tcp 5514/udp 4317/tcp 4318/tcp
+EXPOSE 5514/udp 5515/udp 4317/tcp 4318/tcp
 
 ENTRYPOINT ["/entrypoint.sh"]

@@ -38,3 +38,9 @@ Syslog records carry `log_source` and the available syslog hostname and app
 attributes. OMSA and collector log files under
 `/var/log/dell-hardware-exporter/` are tailed for new entries. Alloy's own
 rotated log stays local so export failures cannot feed back into the queue.
+
+## License
+
+Original work in this repository is licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Third-party materials and files with separate license notices retain their own terms.

@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-AGENT_CONFIG="/etc/grafana-agent/agent.river"
 OMREPORT="/opt/dell/srvadmin/bin/omreport"
 LOG_DIR="${LOG_DIR:-/var/log/dell-hardware-exporter}"
 LOGROTATE_INTERVAL_SECONDS="${LOGROTATE_INTERVAL_SECONDS:-3600}"
@@ -28,51 +27,21 @@ start_logrotate_loop() {
   ) &
 }
 
-# Inject Grafana credentials if placeholders are present (or fail fast if missing)
-if grep -Eq "GRAFANA_API_KEY_PLACEHOLDER|REPLACE_ME|GRAFANA_USERNAME_PLACEHOLDER|PROM_REMOTE_AUTH_PLACEHOLDER" "$AGENT_CONFIG" /etc/otelcol/config.yaml 2>/dev/null; then
-  # First, try to use pre-baked credentials already substituted in agent.river (build-time replacement)
-  agent_user="$(awk -F'\"' '/username[ \t]*=/{print $2; exit}' "$AGENT_CONFIG" || true)"
-  agent_pass="$(awk -F'\"' '/password[ \t]*=/{print $2; exit}' "$AGENT_CONFIG" || true)"
-
-  # If not present, fall back to env-based sources
-  if [[ -z "${agent_pass:-}" ]]; then
-    if [[ -z "${GRAFANA_API_KEY:-}" ]]; then
-      if [[ -n "${GRAFANA_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
-        GRAFANA_API_KEY="${GRAFANA_SERVICE_ACCOUNT_TOKEN}"
-      elif [[ -n "${GRAFANA_TOKEN:-}" ]]; then
-        GRAFANA_API_KEY="${GRAFANA_TOKEN}"
-      fi
-    fi
-    agent_pass="${GRAFANA_API_KEY:-}"
-  fi
-  if [[ -z "${agent_user:-}" ]]; then
-    agent_user="${GRAFANA_USERNAME:-2361797}"
-  fi
-
-  if [[ -n "${agent_pass:-}" ]]; then
-    if command -v base64 >/dev/null 2>&1; then
-      auth_b64="$(printf '%s:%s' "${agent_user}" "${agent_pass}" | base64 -w0)"
-      sed -i "s|PROM_REMOTE_AUTH_PLACEHOLDER|${auth_b64}|g" "$AGENT_CONFIG"
-      sed -i "s|PROM_REMOTE_AUTH_PLACEHOLDER|${auth_b64}|g" /etc/otelcol/config.yaml || true
-    else
-      echo "base64 not found; cannot populate OTLP remote_write auth header" >&2
-    fi
-
-    sed -i "s|GRAFANA_API_KEY_PLACEHOLDER|${agent_pass}|g" "$AGENT_CONFIG"
-    sed -i "s|REPLACE_ME|${agent_pass}|g" "$AGENT_CONFIG"
-    sed -i "s|GRAFANA_USERNAME_PLACEHOLDER|${agent_user}|g" "$AGENT_CONFIG"
-  else
-    echo "Warning: no Grafana credentials found for replacement (agent.river or env)." >&2
-  fi
+if [[ ! "${OPENOBSERVE_REMOTE_WRITE_URL:-}" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/api/[a-zA-Z0-9_-]+/prometheus/api/v1/write$ ]]; then
+  echo "OPENOBSERVE_REMOTE_WRITE_URL must be an HTTPS OpenObserve Prometheus write URL" >&2
+  exit 1
 fi
-
-# Log if auth placeholder remains
-if grep -q "PROM_REMOTE_AUTH_PLACEHOLDER" /etc/otelcol/config.yaml 2>/dev/null; then
-  echo "Warning: PROM_REMOTE_AUTH_PLACEHOLDER still present in /etc/otelcol/config.yaml (missing Grafana creds?)" >&2
+: "${OPENOBSERVE_USERNAME:?Set the OpenObserve ingestion username}"
+: "${PROXMOX_METRICS_INSTANCE:?Set a stable Proxmox host identity}"
+export OPENOBSERVE_TOKEN_FILE="${OPENOBSERVE_TOKEN_FILE:-/run/omsa-secrets/openobserve-token}"
+export OTLP_GRPC_PORT="${OTLP_GRPC_PORT:-4317}"
+export OTLP_HTTP_PORT="${OTLP_HTTP_PORT:-4318}"
+if [[ ! -r "$OPENOBSERVE_TOKEN_FILE" || ! -s "$OPENOBSERVE_TOKEN_FILE" ]]; then
+  echo "Mount a readable, nonempty OpenObserve token file" >&2
+  exit 1
 fi
-
-if grep -Eq "GRAFANA_API_KEY_PLACEHOLDER|REPLACE_ME|GRAFANA_USERNAME_PLACEHOLDER" "$AGENT_CONFIG"; then
-  echo "Grafana credentials placeholders are still present; refusing to start" >&2
+if [[ -n "${OPENOBSERVE_CA_FILE:-}" && ! -r "$OPENOBSERVE_CA_FILE" ]]; then
+  echo "Cannot read the configured OpenObserve CA file" >&2
   exit 1
 fi
 
@@ -145,7 +114,7 @@ run_omreport_probe "storage controller" storage controller
 # Start ipmi_exporter (local /dev/ipmi0 -> Prometheus metrics on 127.0.0.1:9290)
 /usr/local/bin/ipmi_exporter \
   --config.file=/etc/ipmi_exporter.yml \
-  --web.listen-address=:9290 \
+  --web.listen-address=127.0.0.1:9290 \
   >>"${LOG_DIR}/ipmi_exporter.log" 2>&1 &
 
 # Start collector in background loop
@@ -156,9 +125,6 @@ echo "Starting metrics collector loop..."
     sleep 60
   done
 ) >>"${LOG_DIR}/collector.log" 2>&1 &
-
-# Start OTLP -> remote_write bridge (otelcol-contrib)
-/usr/bin/otelcol-contrib --config /etc/otelcol/config.yaml >>"${LOG_DIR}/otelcol.log" 2>&1 &
 
 # Optional: Fluent Bit syslog receiver -> GCP Cloud Logging
 ENABLE_SYSLOG_FORWARDING="${ENABLE_SYSLOG_FORWARDING:-false}"
@@ -227,9 +193,9 @@ EOF
   "$FLUENT_BIT_BIN" -c /etc/fluent-bit/fluent-bit.conf >>"${LOG_DIR}/fluent-bit.log" 2>&1 &
 fi
 
-# Run Grafana Agent
-exec /usr/bin/grafana-agent-flow run \
-  --storage.path=/tmp/agent \
-  --server.http.listen-addr=0.0.0.0:12345 \
-  /etc/grafana-agent/agent.river \
-  >>"${LOG_DIR}/grafana-agent.log" 2>&1
+exec /usr/bin/alloy run \
+  --storage.path="${ALLOY_STORAGE_PATH:-/var/lib/alloy}" \
+  --server.http.listen-addr=127.0.0.1:12345 \
+  --disable-reporting \
+  /etc/alloy/config.alloy \
+  >>"${LOG_DIR}/alloy.log" 2>&1

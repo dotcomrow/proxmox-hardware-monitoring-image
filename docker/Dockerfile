@@ -1,5 +1,7 @@
 ARG OMSA_IMAGE_PLATFORM=linux/amd64
+FROM --platform=${OMSA_IMAGE_PLATFORM} grafana/alloy:v1.23.0 AS alloy
 FROM --platform=${OMSA_IMAGE_PLATFORM} rockylinux:8
+LABEL systems.suncoast.metrics-backend="openobserve"
 
 # OMSA binaries are only published for x86_64. Fail fast if someone tries to
 # build on another architecture (for example, Apple Silicon without --platform).
@@ -27,7 +29,7 @@ RUN dnf -y install \
 
 # Create working and export directories
 WORKDIR /opt/omsa
-RUN mkdir -p /opt/dell-exporter /etc/grafana-agent /etc/otelcol
+RUN mkdir -p /opt/dell-exporter /etc/alloy
 
 # Download OMSA 10.1 and install the RHEL8 x86_64 RPMs
 RUN set -eux; \
@@ -43,30 +45,9 @@ ENV PATH="/opt/dell/srvadmin/bin:/opt/dell/srvadmin/sbin:${PATH}"
 ENV LD_LIBRARY_PATH=/opt/dell/srvadmin/lib64
 RUN echo "/opt/dell/srvadmin/lib64" > /etc/ld.so.conf.d/srvadmin.conf && ldconfig
 
-# Install Grafana Agent Flow from official repo (textfile scrape) and OpenTelemetry Collector Contrib for OTLP bridge
-RUN set -eux; \
-    wget -q -O /etc/pki/rpm-grafana.key https://rpm.grafana.com/gpg.key; \
-    rpm --import /etc/pki/rpm-grafana.key; \
-    printf '%s\n' \
-      '[grafana]' \
-      'name=grafana' \
-      'baseurl=https://rpm.grafana.com' \
-      'repo_gpgcheck=0' \
-      'enabled=1' \
-      'gpgcheck=1' \
-      'gpgkey=https://rpm.grafana.com/gpg.key' \
-      'sslverify=1' \
-      'sslcacert=/etc/pki/tls/certs/ca-bundle.crt' \
-      > /etc/yum.repos.d/grafana.repo; \
-    dnf -y update && dnf -y install grafana-agent-flow; \
-    OTEL_VERSION="0.98.0"; \
-    curl -fsSL -o /tmp/otelcol.tar.gz "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VERSION}/otelcol-contrib_${OTEL_VERSION}_linux_amd64.tar.gz"; \
-    tar -xzf /tmp/otelcol.tar.gz -C /tmp; \
-    install -m755 /tmp/otelcol-contrib /usr/bin/otelcol-contrib; \
-    ln -sf /usr/bin/grafana-agent-flow /usr/bin/grafana-agent; \
-    /usr/bin/grafana-agent-flow --version; \
-    /usr/bin/otelcol-contrib --version; \
-    rm -rf /tmp/otelcol.tar.gz /tmp/otelcol* /var/cache/dnf
+# Alloy handles the local Prometheus scrapes and incoming OTLP metrics.
+COPY --from=alloy /bin/alloy /usr/bin/alloy
+RUN /usr/bin/alloy --version
 
 # Install ipmi_exporter for IPMI metrics (Prometheus standard)
 ARG IPMI_EXPORTER_VERSION=1.7.0
@@ -106,16 +87,14 @@ COPY collect.sh /opt/dell-exporter/collect.sh
 COPY collect_lib.sh /opt/dell-exporter/collect_lib.sh
 COPY collect_lib_lst.sh /opt/dell-exporter/collect_lib_lst.sh
 COPY collect_lib_xml.sh /opt/dell-exporter/collect_lib_xml.sh
-COPY agent.yaml /etc/grafana-agent/agent.river
-COPY otelcol.yaml /etc/otelcol/config.yaml
+COPY config.alloy /etc/alloy/config.alloy
 COPY ipmi_exporter.yml /etc/ipmi_exporter.yml
 COPY logrotate.conf /etc/logrotate.d/dell-hardware-exporter
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /opt/dell-exporter/collect.sh /opt/dell-exporter/collect_lib.sh /opt/dell-exporter/collect_lib_lst.sh /opt/dell-exporter/collect_lib_xml.sh /entrypoint.sh
 RUN set -eux; \
     bash -n /entrypoint.sh /opt/dell-exporter/collect.sh /opt/dell-exporter/collect_lib.sh /opt/dell-exporter/collect_lib_lst.sh /opt/dell-exporter/collect_lib_xml.sh; \
-    /usr/bin/grafana-agent-flow fmt /etc/grafana-agent/agent.river >/dev/null; \
-    /usr/bin/otelcol-contrib validate --config /etc/otelcol/config.yaml; \
+    /usr/bin/alloy validate /etc/alloy/config.alloy; \
     /usr/sbin/logrotate -d /etc/logrotate.d/dell-hardware-exporter >/dev/null 2>&1
 
 EXPOSE 12345/tcp 5514/tcp 5514/udp 4317/tcp 4318/tcp
